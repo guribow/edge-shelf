@@ -44,7 +44,6 @@
 "点滅の色" = "Highlight Color";
 "置くときに開くまでの時間：%d ms" = "Delay When Adding: %d ms";
 "カスタム…" = "Custom…";
-"カスタム…（%d ms）" = "Custom… (%d ms)";
 "置くときに開くまでの時間" = "Delay When Adding";
 "ドラッグが画面の端に来てから棚が開き始めるまでの時間を、ミリ秒（0〜5000）で入力してください。" = "Time before the shelf opens at the screen edge, in milliseconds (0–5000).";
 "合計 %@" = "Total: %@";

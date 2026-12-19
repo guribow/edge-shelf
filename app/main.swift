@@ -7,7 +7,7 @@ import ServiceManagement
 enum Settings {
     /// ドラッグが画面の端に来てから棚が開き始めるまでの時間（ms）
     static var openDelayMs: Int {
-        get { UserDefaults.standard.object(forKey: "openDelayMs") as? Int ?? 200 }
+        get { UserDefaults.standard.object(forKey: "openDelayMs") as? Int ?? 50 }
         set { UserDefaults.standard.set(newValue, forKey: "openDelayMs") }
     }
 
@@ -25,7 +25,7 @@ enum Settings {
 
     /// つまみの上でマウスを止めてから棚が開くまでの時間（ms）。⌥ を押していればすぐ開く
     static var hoverDelayMs: Int {
-        get { UserDefaults.standard.object(forKey: "hoverDelayMs") as? Int ?? 600 }
+        get { UserDefaults.standard.object(forKey: "hoverDelayMs") as? Int ?? 200 }
         set { UserDefaults.standard.set(newValue, forKey: "hoverDelayMs") }
     }
 
@@ -121,7 +121,14 @@ final class EdgeWatcher {
         // つまみはドロップを受けない（クリックを下へ通すため）ので、端の 1 点に届かなくても、つまみの上なら同じように開く
         let onTab = dragging && pressed ? manager.shelves.first { !$0.expanded && $0.tabHitRect.contains(p) } : nil
         if dragging && pressed, onTab != nil || Self.edge(at: p) != nil {
-            if edgeSince == nil { edgeSince = Date() }
+            if edgeSince == nil {
+                edgeSince = Date()
+                // 1/60 秒ごとの確認だけでは 10 ms の差が出ないので、設定の時間ちょうどにも調べる
+                let t = Timer(timeInterval: Double(Settings.openDelayMs) / 1000 + 0.001, repeats: false) { [weak self] _ in
+                    if self?.timer != nil { self?.tick() }
+                }
+                RunLoop.main.add(t, forMode: .common)
+            }
             if Date().timeIntervalSince(edgeSince!) * 1000 >= Double(Settings.openDelayMs) {
                 if let onTab { onTab.expand() }
                 else if let (screen, edge) = Self.edge(at: p) { manager.dragReachedEdge(screen: screen, edge: edge, at: p) }
@@ -528,36 +535,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func delayMenu() -> NSMenuItem {
-        msMenu(title: L("置くときに開くまでの時間：%d ms"), presets: [0, 50, 100, 150, 200, 300, 500, 800, 1000],
+        msMenu(title: L("置くときに開くまでの時間：%d ms"), max: 300,
                get: { Settings.openDelayMs }, set: { Settings.openDelayMs = $0 },
                askTitle: L("置くときに開くまでの時間"),
                askInfo: L("ドラッグが画面の端に来てから棚が開き始めるまでの時間を、ミリ秒（0〜5000）で入力してください。"))
     }
 
     private func hoverDelayMenu() -> NSMenuItem {
-        msMenu(title: L("見るときに開くまでの時間：%d ms"), presets: [200, 300, 400, 500, 600, 800, 1000, 1500],
+        msMenu(title: L("見るときに開くまでの時間：%d ms"), max: 600,
                get: { Settings.hoverDelayMs }, set: { Settings.hoverDelayMs = $0 },
                askTitle: L("見るときに開くまでの時間"),
                askInfo: L("つまみの上でマウスを止めてから棚が開くまでの時間を、ミリ秒（0〜5000）で入力してください。⌥ を押していれば、すぐ開きます。"))
     }
 
-    /// ミリ秒の設定のメニュー（決まった値と、カスタムの入力）
-    private func msMenu(title: String, presets: [Int], get: @escaping () -> Int, set: @escaping (Int) -> Void,
+    /// ミリ秒の設定のメニュー（0〜max を 10 ms 刻みで選ぶスライダーと、カスタムの入力）
+    private func msMenu(title: String, max: Int, get: @escaping () -> Int, set: @escaping (Int) -> Void,
                         askTitle: String, askInfo: String) -> NSMenuItem {
-        let cur = get()
-        let item = NSMenuItem(title: String(format: title, cur), action: nil, keyEquivalent: "")
+        let item = NSMenuItem(title: String(format: title, get()), action: nil, keyEquivalent: "")
         let sub = NSMenu()
-        for ms in presets {
-            let i = MenuAction("\(ms) ms") { set(ms) }
-            i.state = ms == cur ? .on : .off
-            sub.addItem(i)
+        let slider = NSMenuItem()
+        slider.view = MsSliderView(value: get(), max: max, label: askTitle, onChange: set) { [weak item] in
+            item?.title = String(format: title, get())
         }
+        sub.addItem(slider)
         sub.addItem(.separator())
-        let custom = MenuAction(presets.contains(cur) ? L("カスタム…") : String(format: L("カスタム…（%d ms）"), cur)) { [weak self] in
-            self?.askMs(title: askTitle, info: askInfo, current: cur, set: set)
-        }
-        custom.state = presets.contains(cur) ? .off : .on
-        sub.addItem(custom)
+        sub.addItem(MenuAction(L("カスタム…")) { [weak self] in
+            self?.askMs(title: askTitle, info: askInfo, current: get(), set: set)
+        })
         item.submenu = sub
         return item
     }
@@ -597,6 +601,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.activate(ignoringOtherApps: true)
             alert.runModal()
         }
+    }
+}
+
+/// メニューの中に置く、ミリ秒のスライダー（10 ms 刻み。下に今の値を出す）。
+/// 今の値が max より大きいとき（カスタムで入力したとき）は、つまみを右端に置き、値はそのまま出す
+final class MsSliderView: NSView {
+    /// mouseDown はドラッグが終わるまで戻らないので、終わりがわかる
+    private final class Slider: NSSlider {
+        var dragging = false
+        var onEnd: () -> Void = {}
+        override func mouseDown(with event: NSEvent) {
+            dragging = true
+            super.mouseDown(with: event)
+            dragging = false
+            onEnd()
+        }
+    }
+
+    private let slider = Slider()
+    private let valueLabel = NSTextField(labelWithString: "")
+    private let onChange: (Int) -> Void
+    private var current: Int
+
+    /// onEnd はドラッグが終わったときに呼ぶ。途中で親の項目のタイトルを変えると、幅が変わってサブメニューが横にずれるため
+    init(value: Int, max: Int, label: String, onChange: @escaping (Int) -> Void, onEnd: @escaping () -> Void) {
+        self.onChange = onChange
+        current = value
+        super.init(frame: NSRect(x: 0, y: 0, width: 270, height: 50))
+        slider.minValue = 0
+        slider.maxValue = Double(max)
+        slider.doubleValue = Double(value)
+        slider.isContinuous = true
+        slider.onEnd = onEnd
+        slider.target = self
+        slider.action = #selector(changed)
+        slider.setAccessibilityLabel(label)
+        slider.frame = NSRect(x: 30, y: 24, width: 200, height: 20)
+        addSubview(slider)
+        for (text, frame, align) in [("0", NSRect(x: 10, y: 26, width: 18, height: 16), NSTextAlignment.right),
+                                     ("\(max)", NSRect(x: 232, y: 26, width: 32, height: 16), .left)] {
+            let end = NSTextField(labelWithString: text)
+            end.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            end.textColor = .secondaryLabelColor
+            end.alignment = align
+            end.frame = frame
+            addSubview(end)
+        }
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        valueLabel.alignment = .center
+        valueLabel.frame = NSRect(x: 30, y: 4, width: 200, height: 18)
+        valueLabel.stringValue = "\(value) ms"
+        addSubview(valueLabel)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func changed() {
+        let ms = Int((slider.doubleValue / 10).rounded()) * 10
+        slider.doubleValue = Double(ms)
+        guard ms != current else { return }
+        current = ms
+        valueLabel.stringValue = "\(ms) ms"
+        onChange(ms)
+        if !slider.dragging { slider.onEnd() }
     }
 }
 

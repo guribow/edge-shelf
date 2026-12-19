@@ -226,7 +226,7 @@ final class Shelf {
         lastMove = Date()
         guard hoverTimer == nil else { return }
         // ⌥ を押しただけではイベントが来ないので、つまみの上にいる間は短い間隔で見る
-        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.hoverTick() }
+        let t = Timer(timeInterval: 0.01, repeats: true) { [weak self] _ in self?.hoverTick() }
         RunLoop.main.add(t, forMode: .common)
         hoverTimer = t
         hoverTick()
